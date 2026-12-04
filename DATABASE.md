@@ -53,43 +53,55 @@ Migration: file SQL bernomor di `migrations/` (`001_init.sql`, `002_...sql`). Pe
 | specialization | VARCHAR | |
 | phone | VARCHAR | |
 
-### `doctor_schedules` — jadwal & kuota
+### `doctor_schedules` — template jadwal praktik
 
 | Kolom | Tipe | Catatan |
 | --- | --- | --- |
 | id | SERIAL PK | |
-| doctor_id | INT FK → `doctors.id` | |
+| doctor_id | BIGINT FK -> `doctors.id` ON DELETE CASCADE | |
 | day_of_week | SMALLINT | 0=Minggu … 6=Sabtu |
 | start_time / end_time | TIME | jam praktik |
-| quota | INT | kuota harian |
-| booked_count | INT | di-increment saat booking, `CHECK (booked_count <= quota)` |
-| version | INT | optimistic locking admin (mulai 0, +1 tiap update) |
+| quota | INT | kuota maksimum per tanggal |
+| version | INT | optimistic locking admin, default 0 |
+| created_at | TIMESTAMPTZ | |
+
+Tabel ini menyimpan template jadwal mingguan. Jumlah booking tidak disimpan di tabel ini; pemakaian kuota dicatat per tanggal di `schedule_counters`.
+
+### `schedule_counters` — pemakaian kuota per jadwal dan tanggal
+
+| Kolom | Tipe | Catatan |
+| --- | --- | --- |
+| schedule_id | BIGINT FK -> `doctor_schedules.id` ON DELETE CASCADE | bagian dari composite PK |
+| schedule_date | DATE | tanggal praktik aktual; bagian dari composite PK |
+| booked_count | INT | jumlah appointment aktif yang memakai kuota; default 0, CHECK >= 0 |
+
+Primary key: `(schedule_id, schedule_date)`. Saat booking pertama pada suatu tanggal, counter dibuat otomatis. Reservasi menaikkan `booked_count` secara atomik hanya jika masih di bawah `doctor_schedules.quota`. Pembatalan appointment mengurangi counter untuk tanggal yang sama.
 
 ### `appointments` — booking antrean
 
 | Kolom | Tipe | Catatan |
 | --- | --- | --- |
 | id | BIGSERIAL PK | |
-| patient_id | INT FK → `users.id` | |
-| schedule_id | INT FK → `doctor_schedules.id` | |
+| patient_id | BIGINT FK -> `users.id` | |
+| schedule_id | BIGINT FK -> `doctor_schedules.id` | |
 | appointment_date | DATE | tanggal kunjungan |
-| queue_number | INT | dialokasi atomik dalam transaksi |
-| status | VARCHAR | `booked` / `checked_in` / `completed` / `cancelled` |
+| queue_number | INT | wajib positif; dialokasikan atomik |
+| status | VARCHAR(20) | `booked` / `checked_in` / `completed` / `cancelled` |
 | created_at | TIMESTAMPTZ | |
 
-`UNIQUE (schedule_id, appointment_date, queue_number)` — menjamin nomor antrean per jadwal per hari unik. Saat insert: `SELECT ... FOR UPDATE` baris schedule → cek `booked_count < quota` → insert → `booked_count + 1`, semua dalam **satu transaksi**.
+Constraint `UNIQUE (schedule_id, appointment_date, queue_number)` menjamin nomor antrean unik per jadwal per hari. Partial unique index `appointments_active_patient_unique` pada `(patient_id, schedule_id, appointment_date) WHERE status <> 'cancelled'` mencegah booking aktif ganda oleh pasien yang sama. Appointment cancelled tidak lagi memakai kuota.
 
 ### `outbox` — event domain (Transactional Outbox Pattern)
 
 | Kolom | Tipe | Catatan |
 | --- | --- | --- |
 | id | BIGSERIAL PK | |
-| event_type | VARCHAR | mis. `appointment.created` |
-| payload | JSONB | isi event |
+| event_type | VARCHAR(100) | mis. `appointment.created` |
+| payload | JSONB | payload event |
 | created_at | TIMESTAMPTZ | |
-| published_at | TIMESTAMPTZ NULL | NULL = belum terkirim |
+| published_at | TIMESTAMPTZ NULL | NULL = belum diteruskan |
 
-Di-insert **dalam transaksi yang sama** dengan booking. Outbox relay membaca dengan `SELECT ... FOR UPDATE SKIP LOCKED WHERE published_at IS NULL`, kirim job ke Asynq, set `published_at`. Index: `outbox_pub_idx (published_at)`.
+Event `appointment.created` di-insert dalam transaksi yang sama dengan reservasi kuota dan pembuatan appointment. Payload memuat `appointment_id`, `user_id`, `schedule_id`, `appointment_date`, `queue_number`, `patient_name`, dan `doctor_name`. Partial index `outbox_pub_idx` mencakup baris yang belum diteruskan (`published_at IS NULL`).
 
 ### `notifications` — audit pengiriman worker
 

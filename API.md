@@ -74,30 +74,54 @@ Keyset pagination: `WHERE (created_at, id) < ($cursor) ORDER BY created_at DESC,
 
 ## Appointments (FT-05, FT-06) — patient, doctor, receptionist
 
-| Method | Path | Role |
+Semua endpoint memerlukan JWT dan permission sesuai role.
+
+| Method | Path | Role / permission |
 | --- | --- | --- |
-| POST | `/appointments` | patient |
-| DELETE | `/appointments/:id` | patient (pemilik, status `booked`) |
-| GET | `/appointments/me` | patient |
-| GET | `/appointments?schedule_id=&date=` | doctor, receptionist |
-| PATCH | `/appointments/:id/status` | doctor, receptionist |
+| POST | `/appointments` | patient — `appointment:create` |
+| GET | `/appointments/me` | patient — `appointment:read` |
+| GET | `/appointments?schedule_id=&date=` | doctor/receptionist — `appointment:read`; minimal satu filter wajib diisi |
+| DELETE | `/appointments/:id` | pasien pemilik, status harus `booked` — `appointment:cancel` |
+| PATCH | `/appointments/:id/status` | doctor/receptionist — `appointment:status` |
 
 ```json
 // POST /appointments — request
-{ "scheduleId": 12, "appointmentDate": "2025-01-20" }
+{ "scheduleId": 12, "appointmentDate": "2026-12-07" }
 
-// 201 — queue_number dialokasi atomik; event outbox ditulis dalam transaksi yang sama
+// 201 — contoh response appointment
 { "success": true, "message": "appointment created",
-  "data": { "id": 98, "queueNumber": 7, "status": "booked",
-            "scheduleId": 12, "appointmentDate": "2025-01-20" },
+  "data": { "id": 98, "patientId": 21, "scheduleId": 12,
+            "appointmentDate": "2026-12-07", "queueNumber": 7,
+            "status": "booked", "createdAt": "2026-12-04T10:00:00Z" },
   "errors": null }
 
-// 409 bila kuota habis
+// 409 bila kuota tanggal tersebut habis
 { "success": false, "message": "", "data": null,
   "errors": { "code": "QUOTA_EXCEEDED", "detail": "doctor schedule quota is full" } }
 
-// PATCH /appointments/98/status — request
-{ "status": "checked_in" }   // booked → checked_in → completed, atau cancelled
+// DELETE /appointments/98 — hanya pemilik, status booked
+// 200: message "appointment cancelled"; data berisi appointment berstatus cancelled.
+
+// PATCH /appointments/98/status — request oleh doctor/receptionist
+{ "status": "checked_in" }   // booked -> checked_in -> completed
+```
+
+Pembatalan mengembalikan satu slot kuota untuk jadwal dan tanggal terkait. Pasien tidak dapat membatalkan appointment milik pasien lain atau appointment yang bukan berstatus `booked`.
+
+### Outbox Event (FT-06) — internal
+
+Setelah booking berhasil, event `appointment.created` ditulis ke tabel `outbox` dalam transaksi yang sama dengan reservasi kuota dan pembuatan appointment. Payload menggunakan field snake_case untuk kontrak worker:
+
+```json
+{
+  "appointment_id": 98,
+  "user_id": 21,
+  "schedule_id": 12,
+  "appointment_date": "2026-12-07",
+  "queue_number": 7,
+  "patient_name": "budi",
+  "doctor_name": "dr. Sinta"
+}
 ```
 
 ## Medical Records (FT-08) — MongoDB
