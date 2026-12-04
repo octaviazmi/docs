@@ -56,6 +56,8 @@ Setelah fase 0 ter-merge: semua anggota `git pull main`, kerjakan fiturnya di br
 
 Migrasi yang dia buat: `doctor_schedules`, `appointments`, `outbox`.
 
+**Status implementasi (4 Desember 2026):** FT-05 dan FT-06 telah diimplementasikan pada branch `feat/booking` dan diajukan melalui [PR #13](https://github.com/1Kafuu/MedicFo/pull/13). PR menunggu review dan merge oleh Git Master.
+
 ### Cindy — worker, laporan, deployment
 
 | Fitur | Branch | Contoh commit |
